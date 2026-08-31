@@ -172,6 +172,19 @@
                                                  name: UIApplicationDidEnterBackgroundNotification
                                                object: nil];
 
+#if !TARGET_OS_TV
+    if (@available(iOS 14.0, *)) {
+        // iPadOS releases pointer lock when another app takes focus (Slide Over,
+        // notifications, Control Center) and doesn't reliably re-acquire it on
+        // its own, leaving a visible local cursor that diverges from the host
+        // cursor. Nudge the system to re-evaluate whenever the lock state changes.
+        [[NSNotificationCenter defaultCenter] addObserver: self
+                                                 selector: @selector(pointerLockStateChanged:)
+                                                     name: UIPointerLockStateDidChangeNotification
+                                                   object: nil];
+    }
+#endif
+
 #if 0
     // FIXME: This doesn't work reliably on iPad for some reason. Showing and hiding the keyboard
     // several times in a row will not correctly restore the state of the UIScrollView.
@@ -186,8 +199,10 @@
                                                object: nil];
 #endif
     
-    // Only enable scroll and zoom in absolute touch mode
-    if (_settings.absoluteTouchMode) {
+    // Only enable scroll and zoom in absolute touch mode. Passthrough mode
+    // must not wrap the stream in a scroll view, since multi-finger gestures
+    // belong to the host there.
+    if (_settings.absoluteTouchMode && !_settings.nativeTouchMode) {
         _scrollView = [[UIScrollView alloc] initWithFrame:self.view.frame];
 #if !TARGET_OS_TV
         [_scrollView.panGestureRecognizer setMinimumNumberOfTouches:2];
@@ -347,7 +362,22 @@
         [_inactivityTimer invalidate];
         _inactivityTimer = nil;
     }
+
+#if !TARGET_OS_TV
+    if (@available(iOS 14.0, *)) {
+        // Re-assert pointer lock, which the system drops while we're inactive
+        [self setNeedsUpdateOfPrefersPointerLocked];
+    }
+#endif
 }
+
+#if !TARGET_OS_TV
+- (void)pointerLockStateChanged:(NSNotification *)notification {
+    if (@available(iOS 14.0, *)) {
+        [self setNeedsUpdateOfPrefersPointerLocked];
+    }
+}
+#endif
 
 // This fires when the home button is pressed
 - (void)applicationDidEnterBackground:(UIApplication *)application {

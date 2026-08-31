@@ -13,6 +13,9 @@
 #import "KeyboardSupport.h"
 #import "RelativeTouchHandler.h"
 #import "AbsoluteTouchHandler.h"
+#if !TARGET_OS_TV
+#import "NativeTouchHandler.h"
+#endif
 #import "KeyboardInputField.h"
 
 static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
@@ -66,8 +69,15 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     // tvOS requires RelativeTouchHandler to manage Apple Remote input
     self->touchHandler = [[RelativeTouchHandler alloc] initWithView:self];
 #else
-    // iOS uses RelativeTouchHandler or AbsoluteTouchHandler depending on user preference
-    if (settings.absoluteTouchMode) {
+    // iOS uses RelativeTouchHandler, AbsoluteTouchHandler, or NativeTouchHandler
+    // depending on user preference
+    if (settings.nativeTouchMode) {
+        self->touchHandler = [[NativeTouchHandler alloc] initWithView:self];
+
+        // Native touch passthrough needs every finger, not just the first one
+        [self setMultipleTouchEnabled:YES];
+    }
+    else if (settings.absoluteTouchMode) {
         self->touchHandler = [[AbsoluteTouchHandler alloc] initWithView:self];
     }
     else {
@@ -522,10 +532,12 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         UITouch *touch = [touches anyObject];
         if (touch.type == UITouchTypeIndirectPointer) {
             if (@available(iOS 14.0, *)) {
-                if ([GCMouse current] != nil) {
+                if ([GCMouse current] != nil && [ControllerSupport isMousePointerLocked]) {
                     // We'll handle this with GCMouse. Do nothing here.
                     return;
                 }
+                // While the pointer is unlocked, the local cursor is visible, so
+                // fall through and drive the host cursor from its absolute position.
             }
             
             // We must handle this event to properly support
@@ -658,10 +670,12 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
                        regionForRequest:(UIPointerRegionRequest *)request
                           defaultRegion:(UIPointerRegion *)defaultRegion API_AVAILABLE(ios(13.4)) {
     if (@available(iOS 14.0, *)) {
-        if ([GCMouse current] != nil) {
+        if ([GCMouse current] != nil && [ControllerSupport isMousePointerLocked]) {
             // We'll handle this with GCMouse. Do nothing here.
             return nil;
         }
+        // While the pointer is unlocked, the local cursor is visible, so drive
+        // the host cursor from its absolute position to keep the two in sync.
     }
     
     // This logic mimics what iOS does with AVLayerVideoGravityResizeAspect

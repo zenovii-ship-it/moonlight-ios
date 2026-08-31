@@ -35,6 +35,13 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     
     CADisplayLink* _displayLink;
     BOOL framePacing;
+
+    // Adaptive frame pacing cushion state
+    int pacingCushion;
+    int starvedTicks;
+    int ticksSinceLastPresent;
+    double lastCushionEval;
+    double lastPacingEscalation;
 }
 
 - (void)reinitializeDisplayLayer
@@ -77,6 +84,17 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     }
 }
 
+// Adaptive frame pacing cushion: pace with up to MAX_PACING_CUSHION pending
+// frames while the link is jittery, decaying one frame per calm period down to
+// MIN_PACING_CUSHION to refund the extra latency when the network is stable.
+// A "starved tick" is a display link callback with no frame ready to present,
+// which is the visible stutter the cushion exists to prevent.
+#define MIN_PACING_CUSHION 1
+#define MAX_PACING_CUSHION 2
+#define PACING_EVAL_INTERVAL_SECS 2.0
+#define PACING_STARVED_TICK_THRESHOLD 2
+#define PACING_CALM_PERIOD_SECS 30.0
+
 - (id)initWithView:(StreamView*)view callbacks:(id<ConnectionCallbacks>)callbacks streamAspectRatio:(float)aspectRatio useFramePacing:(BOOL)useFramePacing
 {
     self = [super init];
@@ -85,6 +103,9 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     _callbacks = callbacks;
     _streamAspectRatio = aspectRatio;
     framePacing = useFramePacing;
+
+    // Start at the deepest cushion; calm periods will shrink it
+    pacingCushion = MAX_PACING_CUSHION;
     
     parameterSetBuffers = [[NSMutableArray alloc] init];
     
@@ -118,26 +139,76 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 {
     VIDEO_FRAME_HANDLE handle;
     PDECODE_UNIT du;
-    
+    BOOL presentedFrame = NO;
+
     while (LiPollNextVideoFrame(&handle, &du)) {
         LiCompleteVideoFrame(handle, DrSubmitDecodeUnit(du));
-        
+        presentedFrame = YES;
+
         if (framePacing) {
             // Calculate the actual display refresh rate
             double displayRefreshRate = 1 / (_displayLink.targetTimestamp - _displayLink.timestamp);
-            
+
             // Only pace frames if the display refresh rate is >= 90% of our stream frame rate.
             // Battery saver, accessibility settings, or device thermals can cause the actual
             // refresh rate of the display to drop below the physical maximum.
             if (displayRefreshRate >= frameRate * 0.9f) {
-                // Keep two pending frames to smooth out gaps due to
-                // network jitter at the cost of 2 frames of latency
-                if (LiGetPendingVideoFrames() <= 2) {
+                // Keep the cushion's worth of pending frames to smooth out gaps
+                // due to network jitter, at the cost of that many frames of latency
+                if (LiGetPendingVideoFrames() <= pacingCushion) {
                     break;
                 }
             }
         }
     }
+
+    if (framePacing) {
+        [self updatePacingCushion:presentedFrame];
+    }
+}
+
+- (void)updatePacingCushion:(BOOL)presentedFrame
+{
+    double now = CACurrentMediaTime();
+
+    if (presentedFrame) {
+        ticksSinceLastPresent = 0;
+    }
+    else {
+        ticksSinceLastPresent++;
+        // Only count starvation as jitter if frames were flowing recently, so a
+        // host that stops sending frames for a static screen doesn't register
+        // as a bad link and pin the cushion at maximum
+        if (ticksSinceLastPresent <= 3) {
+            starvedTicks++;
+        }
+    }
+
+    if (lastCushionEval == 0) {
+        lastCushionEval = now;
+        lastPacingEscalation = now;
+        return;
+    }
+
+    if (now - lastCushionEval < PACING_EVAL_INTERVAL_SECS) {
+        return;
+    }
+
+    if (starvedTicks >= PACING_STARVED_TICK_THRESHOLD) {
+        if (pacingCushion < MAX_PACING_CUSHION) {
+            Log(LOG_I, @"Frame pacing cushion increased to %d after %d starved ticks", MAX_PACING_CUSHION, starvedTicks);
+        }
+        pacingCushion = MAX_PACING_CUSHION;
+        lastPacingEscalation = now;
+    }
+    else if (pacingCushion > MIN_PACING_CUSHION && now - lastPacingEscalation >= PACING_CALM_PERIOD_SECS) {
+        pacingCushion--;
+        lastPacingEscalation = now;
+        Log(LOG_I, @"Frame pacing cushion decreased to %d after calm period", pacingCushion);
+    }
+
+    starvedTicks = 0;
+    lastCushionEval = now;
 }
 
 - (void)stop

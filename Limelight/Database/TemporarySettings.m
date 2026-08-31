@@ -84,6 +84,9 @@
     self.onscreenControls = settings.onscreenControls;
     self.btMouseSupport = settings.btMouseSupport;
     self.absoluteTouchMode = settings.absoluteTouchMode;
+    // Stored in NSUserDefaults rather than the Core Data model to avoid a
+    // store migration for this fork-specific setting
+    self.nativeTouchMode = [[NSUserDefaults standardUserDefaults] boolForKey:@"nativeTouchMode"];
     self.statsOverlay = settings.statsOverlay;
 #endif
     self.uniqueId = settings.uniqueId;

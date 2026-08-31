@@ -48,6 +48,8 @@
 
 +(int) getConnectedGamepadMask:(StreamConfiguration*)streamConfig;
 
++(BOOL) isMousePointerLocked;
+
 -(NSUInteger) getConnectedGamepadCount;
 
 @end

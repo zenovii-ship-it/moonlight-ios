@@ -16,6 +16,7 @@
 
 @import GameController;
 @import AudioToolbox;
+@import UIKit;
 
 static const double MOUSE_SPEED_DIVISOR = 1.25;
 
@@ -846,8 +847,39 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 #endif
 }
 
+// Returns YES if the system pointer is currently locked (hidden and captured)
+// by our scene. iPadOS releases the lock whenever another app takes focus
+// (Slide Over, notifications, Control Center), making the local cursor visible
+// again. While unlocked, StreamView drives the host cursor from the visible
+// cursor's absolute position, so relative GCMouse deltas must be suppressed or
+// the local and host cursors will diverge.
++(BOOL) isMousePointerLocked {
+#if !TARGET_OS_TV
+    if (@available(iOS 14.0, *)) {
+        for (UIScene* scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]]) {
+                UIPointerLockState* lockState = ((UIWindowScene*)scene).pointerLockState;
+                if (lockState != nil) {
+                    return lockState.isLocked;
+                }
+            }
+        }
+        return NO;
+    }
+#endif
+    // No pointer lock concept on this platform, so relative motion is always safe
+    return YES;
+}
+
 -(void) registerMouseCallbacks:(GCMouse*) mouse API_AVAILABLE(ios(14.0)) {
     mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput * _Nonnull mouse, float deltaX, float deltaY) {
+#if !TARGET_OS_TV
+        if (![ControllerSupport isMousePointerLocked]) {
+            self->accumulatedDeltaX = 0;
+            self->accumulatedDeltaY = 0;
+            return;
+        }
+#endif
         self->accumulatedDeltaX += deltaX / MOUSE_SPEED_DIVISOR;
         self->accumulatedDeltaY += -deltaY / MOUSE_SPEED_DIVISOR;
         
